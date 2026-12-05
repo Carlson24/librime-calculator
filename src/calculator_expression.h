@@ -29,7 +29,16 @@ bool EvaluateVExpression(const std::string& expression,
 // left-to-right: every operator folds the previous result.
 AccumulatorResult ParseAccumulator(const std::string& input);
 
+// Parses an anywhere-mode input that continues from an already committed
+// base value. The input normally starts with an operator, e.g. "+45".
+AccumulatorResult ParseAccumulatorWithBase(double base,
+                                           const std::string& input);
+
 std::string FormatNumber(double value);
+
+// Full-precision representation used when storing a base value in a context
+// property for the translator.
+std::string FormatNumberForExpression(double value);
 
 bool IsVModeAllowedChar(char ch);
 bool IsAnywhereOperator(char ch);

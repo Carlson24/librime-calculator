@@ -1,6 +1,8 @@
 #include "calculator_processor.h"
 
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <string>
 
 #include <rime/context.h>
@@ -14,17 +16,52 @@
 namespace rime {
 namespace calculator {
 
+namespace {
+
+constexpr size_t kMaxRecentNumberLength = 64;
+
+bool IsModifierKey(int code) {
+  switch (code) {
+    case XK_Shift_L:
+    case XK_Shift_R:
+    case XK_Control_L:
+    case XK_Control_R:
+    case XK_Alt_L:
+    case XK_Alt_R:
+    case XK_Super_L:
+    case XK_Super_R:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool ParseRecentNumber(const std::string& text, double* value) {
+  if (text.empty() || !value) {
+    return false;
+  }
+  char* end = nullptr;
+  const double parsed = std::strtod(text.c_str(), &end);
+  if (end == text.c_str() || !end || *end != '\0') {
+    return false;
+  }
+  *value = parsed;
+  return true;
+}
+
+}  // namespace
+
 CalculatorProcessor::CalculatorProcessor(const Ticket& ticket)
     : Processor(ticket) {
   LoadCalculatorConfig(ticket, &name_space_, &config_);
   Context* ctx = engine_ ? engine_->context() : nullptr;
   if (ctx) {
     commit_connection_ =
-        ctx->commit_notifier().connect([this](Context* c) { Reset(c); });
+        ctx->commit_notifier().connect([this](Context* c) { OnCommit(c); });
     abort_connection_ =
         ctx->abort_notifier().connect([this](Context* c) { Reset(c); });
     select_connection_ =
-        ctx->select_notifier().connect([this](Context* c) { Reset(c); });
+        ctx->select_notifier().connect([this](Context* c) { OnSelect(c); });
   }
 }
 
@@ -35,8 +72,15 @@ CalculatorProcessor::~CalculatorProcessor() {
 }
 
 ProcessResult CalculatorProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
-  if (key_event.release() || key_event.ctrl() || key_event.alt() ||
-      key_event.super()) {
+  // A select/commit pair is synchronous. Do not let the seed flag leak into a
+  // later key event if no select notification was delivered.
+  recent_seeded_ = false;
+
+  if (key_event.release()) {
+    return kNoop;
+  }
+  if (key_event.ctrl() || key_event.alt() || key_event.super()) {
+    ClearRecentNumber();
     return kNoop;
   }
   Context* ctx = engine_ ? engine_->context() : nullptr;
@@ -53,16 +97,15 @@ ProcessResult CalculatorProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
 
   const std::string& input = ctx->input();
   if (mode_ == Mode::kPrefixPending && input.empty()) {
-    SetMode(ctx, Mode::kIdle);
-    prefix_progress_ = 0;
+    Reset(ctx);
   } else if (mode_ == Mode::kPrefix && !StartsWith(input, config_.prefix)) {
     Reset(ctx);
     return kNoop;
-  } else if (mode_ == Mode::kAnywhere && !ContainsOperator(input)) {
-    SetMode(ctx, input.empty() ? Mode::kIdle : Mode::kNumber);
-  } else if (mode_ == Mode::kNumber && ContainsOperator(input)) {
-    SetMode(ctx, Mode::kAnywhere);
-    UpdateTimestamp();
+  } else if (mode_ == Mode::kAnywhere && input.empty()) {
+    Reset(ctx);
+  } else if (mode_ == Mode::kAnywhere && !IsAnywhereOperator(input.front())) {
+    Reset(ctx);
+    return kNoop;
   }
 
   switch (mode_) {
@@ -72,8 +115,6 @@ ProcessResult CalculatorProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
       return ProcessPrefixPending(key_event, ctx);
     case Mode::kPrefix:
       return ProcessPrefix(key_event, ctx);
-    case Mode::kNumber:
-      return ProcessNumber(key_event, ctx);
     case Mode::kAnywhere:
       return ProcessAnywhere(key_event, ctx);
   }
@@ -83,21 +124,34 @@ ProcessResult CalculatorProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
 ProcessResult CalculatorProcessor::ProcessIdle(const KeyEvent& key_event,
                                                Context* ctx) {
   if (ctx->IsComposing() || IsAsciiMode(ctx)) {
+    ClearRecentNumber();
     return kNoop;
   }
+
+  const int code = key_event.keycode();
+  if (code == XK_BackSpace) {
+    PopRecentNumber();
+    return kNoop;
+  }
+
   char ch = KeyChar(key_event);
   if (!ch) {
+    if (!IsModifierKey(code)) {
+      ClearRecentNumber();
+    }
     return kNoop;
   }
 
   if (!config_.prefix.empty()) {
     if (config_.prefix.size() == 1) {
       if (ch == config_.prefix[0]) {
+        ClearRecentNumber();
         SetMode(ctx, Mode::kPrefix);
         PushChar(ctx, ch);
         return kAccepted;
       }
     } else if (ch == config_.prefix[0]) {
+      ClearRecentNumber();
       SetMode(ctx, Mode::kPrefixPending);
       PushChar(ctx, ch);
       prefix_progress_ = 1;
@@ -106,13 +160,58 @@ ProcessResult CalculatorProcessor::ProcessIdle(const KeyEvent& key_event,
   }
 
   if (!config_.anywhere || config_.is_t9_mode) {
+    ClearRecentNumber();
     return kNoop;
   }
+
   if (ch >= '0' && ch <= '9') {
-    SetMode(ctx, Mode::kNumber);
-    PushChar(ctx, ch);
+    if (recent_number_.size() < kMaxRecentNumberLength) {
+      recent_number_.push_back(ch);
+    } else {
+      recent_number_.clear();
+    }
+    last_number_time_ = std::chrono::steady_clock::now();
+    CommitDirect(std::string(1, ch));
     return kAccepted;
   }
+
+  if (ch == '.') {
+    if (CanAppendRecentDot()) {
+      recent_number_.push_back('.');
+      last_number_time_ = std::chrono::steady_clock::now();
+      CommitDirect(".");
+      return kAccepted;
+    }
+    ClearRecentNumber();
+    return kNoop;
+  }
+
+  // A leading minus is committed normally but remembered as the sign of the
+  // upcoming number, so "-5+3" calculates from -5.
+  if (ch == '-' && recent_number_.empty()) {
+    recent_number_ = "-";
+    last_number_time_ = std::chrono::steady_clock::now();
+    return kNoop;
+  }
+
+  if (IsAnywhereOperator(ch)) {
+    if (!recent_number_.empty() && !RecentNumberExpired()) {
+      double recent_value = 0.0;
+      if (ParseRecentNumber(recent_number_, &recent_value)) {
+        base_value_ = recent_value;
+        SetBase(ctx, recent_number_);
+        ClearRecentNumber();
+        SetMode(ctx, Mode::kAnywhere);
+        UpdateTimestamp();
+        PushChar(ctx, ch);
+        return kAccepted;
+      }
+    }
+    ClearRecentNumber();
+    return kNoop;
+  }
+
+  ClearRecentNumber();
   return kNoop;
 }
 
@@ -221,49 +320,6 @@ ProcessResult CalculatorProcessor::ProcessPrefix(const KeyEvent& key_event,
   return kNoop;
 }
 
-ProcessResult CalculatorProcessor::ProcessNumber(const KeyEvent& key_event,
-                                                 Context* ctx) {
-  int code = key_event.keycode();
-  if (code == XK_Escape) {
-    ctx->Clear();
-    Reset(ctx);
-    return kAccepted;
-  }
-  if (code == XK_BackSpace) {
-    if (ctx->input().size() <= 1) {
-      SetMode(ctx, Mode::kIdle);
-    }
-    ctx->PopInput(1);
-    return kAccepted;
-  }
-
-  char ch = KeyChar(key_event);
-  if (!ch || ch == ' ') {
-    return kNoop;
-  }
-  if (ch >= '0' && ch <= '9') {
-    PushChar(ctx, ch);
-    return kAccepted;
-  }
-  if (ch == '.') {
-    if (CanAppendDot(ctx)) {
-      PushChar(ctx, ch);
-    }
-    return kAccepted;
-  }
-  if (IsAnywhereOperator(ch)) {
-    SetMode(ctx, Mode::kAnywhere);
-    UpdateTimestamp();
-    PushChar(ctx, ch);
-    return kAccepted;
-  }
-
-  // A non-calculator printable key commits the pending number first, then
-  // continues through the normal processor chain.
-  CommitInput(ctx);
-  return kNoop;
-}
-
 ProcessResult CalculatorProcessor::ProcessAnywhere(const KeyEvent& key_event,
                                                    Context* ctx) {
   int code = key_event.keycode();
@@ -273,19 +329,16 @@ ProcessResult CalculatorProcessor::ProcessAnywhere(const KeyEvent& key_event,
     return kAccepted;
   }
   if (code == XK_BackSpace) {
-    std::string input = ctx->input();
-    if (input.empty()) {
+    if (ctx->input().empty()) {
       Reset(ctx);
       return kAccepted;
     }
-    std::string remaining = input.substr(0, input.size() - 1);
-    if (remaining.empty()) {
-      SetMode(ctx, Mode::kIdle);
-    } else if (!ContainsOperator(remaining)) {
-      SetMode(ctx, Mode::kNumber);
-    }
     ctx->PopInput(1);
-    UpdateTimestamp();
+    if (ctx->input().empty()) {
+      Reset(ctx);
+    } else {
+      UpdateTimestamp();
+    }
     return kAccepted;
   }
 
@@ -319,22 +372,75 @@ ProcessResult CalculatorProcessor::ProcessAnywhere(const KeyEvent& key_event,
             input.substr(0, input.size() - 1) + std::string(1, ch);
         ctx->set_input(updated);
       }
-    } else {
-      PushChar(ctx, ch);
+      UpdateTimestamp();
+      return kAccepted;
     }
+
+    AccumulatorResult parsed = ParseAccumulatorWithBase(base_value_, input);
+    if (parsed.valid && parsed.complete && parsed.operator_count > 0) {
+      if (std::isfinite(parsed.value)) {
+        CommitRawAndStart(ctx, ch, parsed.value);
+        return kAccepted;
+      }
+      // Do not carry inf/nan into the next term.
+      CommitRawAndReset(ctx);
+      return kNoop;
+    }
+
+    PushChar(ctx, ch);
     UpdateTimestamp();
     return kAccepted;
   }
 
-  // A printable character outside the basic calculator grammar commits the
-  // selected candidate (the result) and is then processed normally.
-  CommitInput(ctx);
+  // A printable character outside the basic calculator grammar ends the
+  // calculation. Commit the raw expression if it is complete, then let the
+  // normal processors handle the key.
+  if (CompleteAnywhereInput(ctx) && engine_) {
+    engine_->CommitText(ctx->input());
+  }
+  ctx->Clear();
+  Reset(ctx);
   return kNoop;
+}
+
+void CalculatorProcessor::OnCommit(Context* ctx) {
+  std::string resume;
+  if (ctx && mode_ == Mode::kAnywhere) {
+    const std::string commit_text = ctx->GetCommitText();
+    if (commit_text.find('=') != std::string::npos) {
+      AccumulatorResult parsed =
+          ParseAccumulatorWithBase(base_value_, ctx->input());
+      if (parsed.valid && parsed.complete && parsed.operator_count > 0 &&
+          std::isfinite(parsed.value)) {
+        resume = FormatNumberForExpression(parsed.value);
+      }
+    }
+  }
+  Reset(ctx);
+  if (!resume.empty()) {
+    recent_number_ = resume;
+    last_number_time_ = std::chrono::steady_clock::now();
+    recent_seeded_ = true;
+  }
+}
+
+void CalculatorProcessor::OnSelect(Context* ctx) {
+  if (recent_seeded_) {
+    // OnCommit has already reset the calculator mode and seeded the result of
+    // the selected equation. Keep that result so the next operator continues
+    // from it. The flag is cleared at the next key event or by Reset.
+    return;
+  }
+  Reset(ctx);
 }
 
 void CalculatorProcessor::Reset(Context* ctx) {
   mode_ = Mode::kIdle;
   prefix_progress_ = 0;
+  base_value_ = 0.0;
+  recent_seeded_ = false;
+  ClearRecentNumber();
+  ClearBase(ctx);
   if (ctx && !ctx->get_property(kCalculatorModeProperty).empty()) {
     ctx->set_property(kCalculatorModeProperty, "");
   }
@@ -350,8 +456,6 @@ void CalculatorProcessor::SetMode(Context* ctx, Mode mode) {
     value = kCalculatorModePrefix;
   } else if (mode == Mode::kAnywhere) {
     value = kCalculatorModeAnywhere;
-  } else if (mode == Mode::kNumber) {
-    value = kCalculatorModeNumber;
   } else if (mode == Mode::kPrefixPending) {
     value = kCalculatorModePrefixPending;
   }
@@ -383,6 +487,9 @@ bool CalculatorProcessor::Expired() const {
 void CalculatorProcessor::ExitKeepInput(Context* ctx) {
   SetMode(ctx, Mode::kIdle);
   prefix_progress_ = 0;
+  base_value_ = 0.0;
+  ClearBase(ctx);
+  ClearRecentNumber();
   if (ctx && ctx->IsComposing()) {
     // Re-run segmentation without the calculator tag. The composition is
     // cleared first because re-segmenting the same input would otherwise keep
@@ -399,6 +506,90 @@ void CalculatorProcessor::CommitInput(Context* ctx) {
   } else {
     Reset(ctx);
   }
+}
+
+void CalculatorProcessor::CommitDirect(const std::string& text) {
+  if (engine_) {
+    engine_->CommitText(text);
+  }
+}
+
+void CalculatorProcessor::ClearRecentNumber() {
+  recent_number_.clear();
+}
+
+void CalculatorProcessor::PopRecentNumber() {
+  if (!recent_number_.empty()) {
+    recent_number_.pop_back();
+    last_number_time_ = std::chrono::steady_clock::now();
+  }
+}
+
+bool CalculatorProcessor::RecentNumberExpired() const {
+  if (config_.timeout_seconds <= 0.0 || recent_number_.empty()) {
+    return false;
+  }
+  const auto elapsed = std::chrono::duration<double>(
+                           std::chrono::steady_clock::now() - last_number_time_)
+                           .count();
+  return elapsed > config_.timeout_seconds;
+}
+
+bool CalculatorProcessor::CanAppendRecentDot() const {
+  return !recent_number_.empty() &&
+         recent_number_.find('.') == std::string::npos &&
+         !RecentNumberExpired();
+}
+
+void CalculatorProcessor::SetBase(Context* ctx, const std::string& base) {
+  if (ctx) {
+    ctx->set_property(kCalculatorBaseProperty, base);
+  }
+}
+
+void CalculatorProcessor::ClearBase(Context* ctx) {
+  if (ctx && !ctx->get_property(kCalculatorBaseProperty).empty()) {
+    ctx->set_property(kCalculatorBaseProperty, "");
+  }
+}
+
+bool CalculatorProcessor::CompleteAnywhereInput(Context* ctx) const {
+  if (!ctx) {
+    return false;
+  }
+  AccumulatorResult parsed =
+      ParseAccumulatorWithBase(base_value_, ctx->input());
+  return parsed.valid && parsed.complete && parsed.operator_count > 0;
+}
+
+void CalculatorProcessor::CommitRawAndReset(Context* ctx) {
+  if (!ctx) {
+    return;
+  }
+  const std::string input = ctx->input();
+  if (!input.empty() && engine_) {
+    engine_->CommitText(input);
+  }
+  ctx->Clear();
+  Reset(ctx);
+}
+
+void CalculatorProcessor::CommitRawAndStart(Context* ctx,
+                                            char op,
+                                            double result) {
+  if (!ctx) {
+    return;
+  }
+  const std::string input = ctx->input();
+  if (!input.empty() && engine_) {
+    engine_->CommitText(input);
+  }
+  ctx->Clear();
+  base_value_ = result;
+  SetBase(ctx, FormatNumberForExpression(result));
+  SetMode(ctx, Mode::kAnywhere);
+  UpdateTimestamp();
+  PushChar(ctx, op);
 }
 
 char CalculatorProcessor::KeyChar(const KeyEvent& key_event) const {
@@ -503,15 +694,6 @@ bool CalculatorProcessor::CanAppendDot(Context* ctx) const {
     --start;
   }
   return input.find('.', start) == std::string::npos;
-}
-
-bool CalculatorProcessor::ContainsOperator(const std::string& input) const {
-  for (char ch : input) {
-    if (IsAnywhereOperator(ch)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool CalculatorProcessor::IsHelpMode(Context* ctx) const {

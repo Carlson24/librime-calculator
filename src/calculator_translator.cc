@@ -1,5 +1,6 @@
 #include "calculator_translator.h"
 
+#include <cstdlib>
 #include <string>
 
 #include <rime/candidate.h>
@@ -143,24 +144,26 @@ an<Translation> CalculatorTranslator::TranslateFullExpression(
 an<Translation> CalculatorTranslator::TranslateAccumulator(
     const std::string& input,
     const Segment& segment) {
-  AccumulatorResult parsed = ParseAccumulator(input);
+  Context* ctx = engine_ ? engine_->context() : nullptr;
+  const std::string base_text =
+      ctx ? ctx->get_property(kCalculatorBaseProperty) : std::string();
+  if (base_text.empty()) {
+    return nullptr;
+  }
+  char* end = nullptr;
+  const double base = std::strtod(base_text.c_str(), &end);
+  if (!end || *end != '\0') {
+    return nullptr;
+  }
+
+  AccumulatorResult parsed = ParseAccumulatorWithBase(base, input);
   if (!parsed.valid || !parsed.complete || parsed.operator_count == 0) {
     return nullptr;
   }
   const std::string result = FormatNumber(parsed.value);
-  std::string operand = parsed.last_operand;
-  if (!operand.empty() && operand[0] == '-') {
-    operand = "(" + operand + ")";
-  }
-  std::string incremental(1, parsed.last_operator);
-  incremental += operand;
-  incremental += "=";
-  incremental += result;
 
   auto translation = New<FifoTranslation>();
-  AppendCandidate(translation.get(), config_.tag, segment, result,
-                  config_.tips);
-  AppendCandidate(translation.get(), config_.tag, segment, incremental,
+  AppendCandidate(translation.get(), config_.tag, segment, input + "=" + result,
                   config_.tips);
   return translation;
 }

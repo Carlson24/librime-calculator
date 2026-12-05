@@ -15,9 +15,9 @@ namespace calculator {
 // Persisted in the context while the calculator owns the composition.
 // Empty means inactive.
 constexpr char kCalculatorModeProperty[] = "_calculator_mode";
+constexpr char kCalculatorBaseProperty[] = "_calculator_base";
 constexpr char kCalculatorModePrefix[] = "prefix";
 constexpr char kCalculatorModeAnywhere[] = "anywhere";
-constexpr char kCalculatorModeNumber[] = "number";
 constexpr char kCalculatorModePrefixPending[] = "prefix_pending";
 
 struct CalculatorConfig {

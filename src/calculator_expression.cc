@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -202,37 +203,41 @@ bool EvaluateVExpression(const std::string& expression,
   return true;
 }
 
-AccumulatorResult ParseAccumulator(const std::string& input) {
+namespace {
+
+AccumulatorResult ParseAccumulatorImpl(const std::string& input,
+                                       bool has_base,
+                                       double base) {
   AccumulatorResult result;
   const size_t n = input.size();
-  if (n == 0) {
-    return result;
-  }
+  size_t pos = 0;
+  std::string term_text;
+  double term_value = 0.0;
 
-  auto parse_term = [&](size_t* pos, std::string* text, double* value) -> bool {
-    size_t start = *pos;
-    if (*pos < n && (input[*pos] == '-' || input[*pos] == '+')) {
-      ++*pos;
+  auto parse_term = [&](size_t* p, std::string* text, double* value) -> bool {
+    size_t start = *p;
+    if (*p < n && (input[*p] == '-' || input[*p] == '+')) {
+      ++*p;
     }
     bool has_digit = false;
     bool has_dot = false;
-    while (*pos < n) {
-      char ch = input[*pos];
+    while (*p < n) {
+      char ch = input[*p];
       if (ch >= '0' && ch <= '9') {
         has_digit = true;
-        ++*pos;
+        ++*p;
       } else if (ch == '.' && !has_dot) {
         has_dot = true;
-        ++*pos;
+        ++*p;
       } else {
         break;
       }
     }
     if (!has_digit) {
-      *pos = start;
+      *p = start;
       return false;
     }
-    *text = input.substr(start, *pos - start);
+    *text = input.substr(start, *p - start);
     size_t index = 0;
     bool negative = false;
     if (index < text->size() &&
@@ -265,17 +270,22 @@ AccumulatorResult ParseAccumulator(const std::string& input) {
     return true;
   };
 
-  size_t pos = 0;
-  std::string term_text;
-  double term_value = 0.0;
-  if (!parse_term(&pos, &term_text, &term_value)) {
-    return result;
-  }
-  result.valid = true;
-  result.value = term_value;
-  if (pos == n) {
-    result.complete = true;
-    return result;
+  if (has_base) {
+    result.valid = true;
+    result.value = base;
+  } else {
+    if (n == 0) {
+      return result;
+    }
+    if (!parse_term(&pos, &term_text, &term_value)) {
+      return result;
+    }
+    result.valid = true;
+    result.value = term_value;
+    if (pos == n) {
+      result.complete = true;
+      return result;
+    }
   }
 
   while (pos < n) {
@@ -309,6 +319,17 @@ AccumulatorResult ParseAccumulator(const std::string& input) {
   return result;
 }
 
+}  // namespace
+
+AccumulatorResult ParseAccumulator(const std::string& input) {
+  return ParseAccumulatorImpl(input, false, 0.0);
+}
+
+AccumulatorResult ParseAccumulatorWithBase(double base,
+                                           const std::string& input) {
+  return ParseAccumulatorImpl(input, true, base);
+}
+
 std::string FormatNumber(double value) {
   if (std::isnan(value)) {
     return "NaN";
@@ -332,6 +353,20 @@ std::string FormatNumber(double value) {
     }
   }
   if (text.empty() || text == "-0") {
+    return "0";
+  }
+  return text;
+}
+
+std::string FormatNumberForExpression(double value) {
+  if (!std::isfinite(value)) {
+    return std::string();
+  }
+  std::ostringstream oss;
+  oss << std::setprecision(std::numeric_limits<double>::max_digits10)
+      << std::defaultfloat << value;
+  std::string text = oss.str();
+  if (text == "-0") {
     return "0";
   }
   return text;

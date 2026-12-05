@@ -28,8 +28,7 @@ bool CalculatorSegmentor::Proceed(Segmentation* segmentation) {
   }
   const bool active =
       mode == kCalculatorModePrefix || mode == kCalculatorModeAnywhere;
-  const bool pending =
-      mode == kCalculatorModeNumber || mode == kCalculatorModePrefixPending;
+  const bool pending = mode == kCalculatorModePrefixPending;
   if (!active && !pending) {
     return true;
   }
@@ -53,8 +52,8 @@ bool CalculatorSegmentor::Proceed(Segmentation* segmentation) {
   if (active && !segmentation->empty()) {
     segmentation->back().prompt = config_.tips;
   }
-  // The calculator owns the whole active input, including the pending number
-  // or partially typed prefix, so other segmentors cannot split it.
+  // The calculator owns the whole active input, including a partially typed
+  // prefix, so other segmentors cannot split it.
   return false;
 }
 
