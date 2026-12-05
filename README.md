@@ -171,6 +171,29 @@ V25+45*2
 - 没有内置常量 `e`，自然常数请写 `exp(1)`。
 - 位移使用 `shl(x,n)` / `shr(x,n)` 函数，不支持 `1 << n` 写法。
 
+### 帮助
+
+```text
+Vhelp          列出所有可用函数及其用法
+Vhelp(sin)     查看指定函数
+Vsin()         函数未输入参数时显示该函数说明
+Vhelp()        等价于 Vhelp
+```
+
+帮助列表可用方向键、空格、数字键选择候选，用 `-`/`=`、`,`/`.` 或 PageUp/PageDown 翻页。
+
+`Vhelp` 只列出 V 模式支持的标量函数；字符串、向量、变量相关函数不在支持范围。帮助中的参数顺序是实际用法，例如：
+
+```text
+clamp(lo,x,hi)
+iclamp(lo,x,hi)
+inrange(lo,x,hi)
+logn(x,base)
+root(x,n)
+roundn(x,n)
+atan2(y,x)
+```
+
 ### 明确禁止的语法
 
 为避免执行非计算类逻辑，以下语法会在交给 ExprTk 之前被拒绝：

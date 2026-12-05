@@ -9,6 +9,7 @@
 #include <rime/key_table.h>
 
 #include "calculator_expression.h"
+#include "calculator_help.h"
 
 namespace rime {
 namespace calculator {
@@ -179,6 +180,28 @@ ProcessResult CalculatorProcessor::ProcessPrefix(const KeyEvent& key_event,
       ctx->PopInput(1);
     }
     return kAccepted;
+  }
+
+  if (IsHelpMode(ctx) && ctx->HasMenu()) {
+    // While browsing the help list, common paging keys should page instead of
+    // being appended to the "Vhelp" expression.
+    if (code == XK_minus || code == XK_comma) {
+      if (engine_) {
+        engine_->ProcessSyntheticKey(KeyEvent(XK_Page_Up, 0));
+      }
+      return kAccepted;
+    }
+    if (code == XK_equal || code == XK_period) {
+      if (engine_) {
+        engine_->ProcessSyntheticKey(KeyEvent(XK_Page_Down, 0));
+      }
+      return kAccepted;
+    }
+    // Let the selector handle digit selection for the visible help menu.
+    if ((code >= XK_0 && code <= XK_9) ||
+        (code >= XK_KP_0 && code <= XK_KP_9)) {
+      return kNoop;
+    }
   }
 
   char ch = KeyChar(key_event);
@@ -489,6 +512,23 @@ bool CalculatorProcessor::ContainsOperator(const std::string& input) const {
     }
   }
   return false;
+}
+
+bool CalculatorProcessor::IsHelpMode(Context* ctx) const {
+  if (!ctx) {
+    return false;
+  }
+  std::string expression = ctx->input();
+  if (!config_.prefix.empty() && StartsWith(expression, config_.prefix)) {
+    expression.erase(0, config_.prefix.size());
+  }
+  std::string query;
+  bool list_all = false;
+  if (ParseHelpRequest(expression, &query, &list_all)) {
+    return true;
+  }
+  std::string function_name;
+  return FindEmptyFunctionCall(expression, &function_name);
 }
 
 }  // namespace calculator

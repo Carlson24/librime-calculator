@@ -9,6 +9,7 @@
 #include <rime/translation.h>
 
 #include "calculator_expression.h"
+#include "calculator_help.h"
 
 namespace rime {
 namespace calculator {
@@ -25,6 +26,7 @@ std::string Trim(const std::string& text) {
 }
 
 constexpr double kCalculatorCandidateQuality = 1e9;
+constexpr char kHelpCandidateType[] = "calculator_help";
 
 void AppendCandidate(FifoTranslation* translation,
                      const std::string& type,
@@ -35,6 +37,53 @@ void AppendCandidate(FifoTranslation* translation,
       New<SimpleCandidate>(type, segment.start, segment.end, text, comment);
   candidate->set_quality(kCalculatorCandidateQuality);
   translation->Append(candidate);
+}
+
+void AppendHelpCandidate(FifoTranslation* translation,
+                         const Segment& segment,
+                         const std::string& text,
+                         const std::string& description) {
+  AppendCandidate(translation, kHelpCandidateType, segment, text, description);
+}
+
+an<Translation> BuildHelpTranslation(const std::string& expression,
+                                     const Segment& segment) {
+  std::string query;
+  bool list_all = false;
+  if (ParseHelpRequest(expression, &query, &list_all)) {
+    auto translation = New<FifoTranslation>();
+    if (list_all) {
+      for (const HelpEntry& entry : BuiltinHelpEntries()) {
+        AppendHelpCandidate(translation.get(), segment, entry.usage,
+                            entry.description);
+      }
+    } else if (const HelpEntry* entry = FindHelpEntry(query)) {
+      AppendHelpCandidate(translation.get(), segment, entry->usage,
+                          entry->description);
+    } else {
+      const char* reason = UnsupportedHelpReason(query);
+      AppendHelpCandidate(
+          translation.get(), segment, query,
+          reason ? reason : "未知函数；输入 Vhelp 查看全部函数");
+    }
+    return translation->size() > 0 ? an<Translation>(translation) : nullptr;
+  }
+
+  std::string function_name;
+  if (FindEmptyFunctionCall(expression, &function_name)) {
+    auto translation = New<FifoTranslation>();
+    if (const HelpEntry* entry = FindHelpEntry(function_name)) {
+      AppendHelpCandidate(translation.get(), segment, entry->usage,
+                          entry->description);
+    } else {
+      const char* reason = UnsupportedHelpReason(function_name);
+      AppendHelpCandidate(
+          translation.get(), segment, function_name,
+          reason ? reason : "未知函数；输入 Vhelp 查看全部函数");
+    }
+    return translation;
+  }
+  return nullptr;
 }
 
 }  // namespace
@@ -71,6 +120,9 @@ an<Translation> CalculatorTranslator::TranslateFullExpression(
   const std::string expression = Trim(input);
   if (expression.empty()) {
     return nullptr;
+  }
+  if (auto help = BuildHelpTranslation(expression, segment)) {
+    return help;
   }
   double value = 0.0;
   std::string error;

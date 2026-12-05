@@ -21,6 +21,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     -fvisibility-inlines-hidden)
 endif()
 
+if(MSVC)
+  # The help catalogue contains UTF-8 Chinese descriptions.
+  target_compile_options(rime-calculator-objs PRIVATE /utf-8)
+endif()
+
 # build-profile leaves CMAKE_BUILD_TYPE empty; use a size-first optimization
 # level in that case as well.
 if(NOT CMAKE_BUILD_TYPE)

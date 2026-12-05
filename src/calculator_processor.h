@@ -43,6 +43,7 @@ class CalculatorProcessor : public Processor {
   bool AcceptsVModeChar(char ch) const;
   bool CanAppendDot(Context* ctx) const;
   bool ContainsOperator(const std::string& input) const;
+  bool IsHelpMode(Context* ctx) const;
 
   ProcessResult ProcessIdle(const KeyEvent& key_event, Context* ctx);
   ProcessResult ProcessPrefixPending(const KeyEvent& key_event, Context* ctx);
