@@ -87,6 +87,28 @@ std::vector<HelpEntry> MakeHelpEntries() {
   return entries;
 }
 
+bool IsSingleIdentifier(const std::string& text) {
+  if (text.empty()) {
+    return false;
+  }
+  unsigned char first = static_cast<unsigned char>(text.front());
+  if (!std::isalpha(first) && text.front() != '_') {
+    return false;
+  }
+  for (char ch : text) {
+    unsigned char c = static_cast<unsigned char>(ch);
+    if (!std::isalnum(c) && ch != '_') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsKnownConstantName(const std::string& name) {
+  return name == "pi" || name == "epsilon" || name == "inf" || name == "true" ||
+         name == "false" || name == "null";
+}
+
 }  // namespace
 
 const std::vector<HelpEntry>& BuiltinHelpEntries() {
@@ -214,6 +236,26 @@ bool FindEmptyFunctionCall(const std::string& expression, std::string* name) {
     }
   }
   return false;
+}
+
+bool ParseBareFunctionHelp(const std::string& expression, std::string* name) {
+  const std::string trimmed = Trim(expression);
+  if (!IsSingleIdentifier(trimmed)) {
+    return false;
+  }
+  const std::string lower = ToLowerAscii(trimmed);
+  // Constants such as "pi" are valid expressions by themselves, so the help
+  // text must not take over their evaluation.
+  if (IsKnownConstantName(lower)) {
+    return false;
+  }
+  if (!FindHelpEntry(lower) && !UnsupportedHelpReason(lower)) {
+    return false;
+  }
+  if (name) {
+    *name = lower;
+  }
+  return true;
 }
 
 const char* UnsupportedHelpReason(const std::string& name) {

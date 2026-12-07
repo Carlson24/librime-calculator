@@ -28,6 +28,11 @@ bool ParseHelpRequest(const std::string& expression,
 // embedded "max()" inside a larger expression.
 bool FindEmptyFunctionCall(const std::string& expression, std::string* name);
 
+// Recognizes an expression that is exactly a function name, such as "sin", so
+// that the help text appears without typing the parentheses. Known constants
+// are excluded because they are valid expressions on their own.
+bool ParseBareFunctionHelp(const std::string& expression, std::string* name);
+
 // Explanation for names that ExprTk knows but the V mode does not support,
 // or common non-function names such as constants.
 const char* UnsupportedHelpReason(const std::string& name);

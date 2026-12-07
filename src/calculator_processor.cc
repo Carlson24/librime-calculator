@@ -407,6 +407,8 @@ void CalculatorProcessor::OnCommit(Context* ctx) {
   std::string resume;
   if (ctx && mode_ == Mode::kAnywhere) {
     const std::string commit_text = ctx->GetCommitText();
+    // Only the equation candidate ("+45=70") resumes the calculation. The
+    // bare result candidate ("70") has no '=' and simply ends the chain.
     if (commit_text.find('=') != std::string::npos) {
       AccumulatorResult parsed =
           ParseAccumulatorWithBase(base_value_, ctx->input());
@@ -710,7 +712,8 @@ bool CalculatorProcessor::IsHelpMode(Context* ctx) const {
     return true;
   }
   std::string function_name;
-  return FindEmptyFunctionCall(expression, &function_name);
+  return FindEmptyFunctionCall(expression, &function_name) ||
+         ParseBareFunctionHelp(expression, &function_name);
 }
 
 }  // namespace calculator

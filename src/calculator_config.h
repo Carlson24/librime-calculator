@@ -23,7 +23,9 @@ constexpr char kCalculatorModePrefixPending[] = "prefix_pending";
 struct CalculatorConfig {
   std::string prefix = "V";
   std::string tag = "calculator";
-  std::string tips = "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8";  // 计算器
+  // 〔计算器〕
+  std::string tips =
+      "\xE3\x80\x94\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8\xE3\x80\x95";
   double timeout_seconds = 5.0;
   bool is_t9_mode = false;
   bool anywhere = true;

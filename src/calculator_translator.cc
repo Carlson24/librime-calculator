@@ -71,7 +71,8 @@ an<Translation> BuildHelpTranslation(const std::string& expression,
   }
 
   std::string function_name;
-  if (FindEmptyFunctionCall(expression, &function_name)) {
+  if (FindEmptyFunctionCall(expression, &function_name) ||
+      ParseBareFunctionHelp(expression, &function_name)) {
     auto translation = New<FifoTranslation>();
     if (const HelpEntry* entry = FindHelpEntry(function_name)) {
       AppendHelpCandidate(translation.get(), segment, entry->usage,
@@ -163,7 +164,12 @@ an<Translation> CalculatorTranslator::TranslateAccumulator(
   const std::string result = FormatNumber(parsed.value);
 
   auto translation = New<FifoTranslation>();
+  // The equation candidate keeps the full expression so the selected text
+  // documents the calculation and can seed the next one. The bare result is
+  // offered second for when only the number is wanted.
   AppendCandidate(translation.get(), config_.tag, segment, input + "=" + result,
+                  config_.tips);
+  AppendCandidate(translation.get(), config_.tag, segment, result,
                   config_.tips);
   return translation;
 }
