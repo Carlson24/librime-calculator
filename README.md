@@ -21,7 +21,7 @@
 
 ## 构建
 
-`exprtk` 已作为子模块放在 `plugins/calculator/exprtk`。构建 librime 时会自动编译本插件：
+`exprtk.hpp` 已直接内置在 `plugins/calculator/exprtk`（来源：上游 `ArashPartow/exprtk` commit `1e4a80b`，2025-01-01；许可证见同目录 `license.txt`），无需初始化子模块。构建 librime 时会自动编译本插件：
 
 ```bash
 cmake -S . -B build -DBUILD_MERGED_PLUGINS=ON
